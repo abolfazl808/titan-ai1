@@ -1,248 +1,225 @@
-const COINS = {
-  BTC: ["BTCUSDT", "bitcoin"],
-  ETH: ["ETHUSDT", "ethereum"],
-  SOL: ["SOLUSDT", "solana"]
-};
+const VERSION = "TITAN V3.1";
 
-function keyboard() {
-  return {
-    inline_keyboard: [
-      [
-        { text: "₿ بیت‌کوین", callback_data: "coin:BTC" },
-        { text: "Ξ اتریوم", callback_data: "coin:ETH" }
-      ],
-      [
-        { text: "◎ سولانا", callback_data: "coin:SOL" }
-      ],
-      [
-        { text: "📊 هر سه ارز", callback_data: "all" }
-      ]
-    ]
-  };
-}
-
-async function telegram(env, method, body) {
-  return fetch(
-    `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,
+async function sendMessage(token, chatId, text) {
+  const res = await fetch(
+    `https://api.telegram.org/bot${token}/sendMessage`,
     {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body)
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text
+      })
     }
   );
+
+  return res.ok;
 }
 
-async function getCoin(code) {
-  const [symbol, id] = COINS[code];
+async function getMarket(coin) {
+  const coins = {
+    btc: "bitcoin",
+    eth: "ethereum",
+    sol: "solana"
+  };
+
+  const id = coins[coin];
+
+  const url =
+    `https://api.coingecko.com/api/v3/simple/price` +
+    `?ids=${id}` +
+    `&vs_currencies=usd` +
+    `&include_24hr_change=true` +
+    `&include_last_updated_at=true`;
 
   try {
-    const res = await fetch(
-      `https://api.binance.com/api/v3/ticker/24hr?symbol=${symbol}`
-    );
-
-    if (!res.ok) throw new Error();
-
-    const d = await res.json();
-
-    return {
-      price: Number(d.lastPrice),
-      change: Number(d.priceChangePercent),
-      high: Number(d.highPrice),
-      low: Number(d.lowPrice),
-      source: "Binance"
-    };
-  } catch (e) {
-    console.error("Binance failed");
-  }
-
-  try {
-    const res = await fetch(
-      `https://api.coingecko.com/api/v3/coins/${id}?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false`
-    );
-
-    if (!res.ok) throw new Error();
-
-    const d = await res.json();
-    const m = d.market_data;
-
-    return {
-      price: m.current_price.usd,
-      change: m.price_change_percentage_24h,
-      high: m.high_24h.usd,
-      low: m.low_24h.usd,
-      source: "CoinGecko"
-    };
-  } catch (e) {
-    console.error("CoinGecko failed");
-  }
-
-  throw new Error("All market sources failed");
-}
-
-function fmt(n) {
-  return new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: n < 1 ? 5 : 2
-  }).format(n);
-}
-
-async function report(code) {
-  const d = await getCoin(code);
-
-  const direction = d.change > 0.15
-    ? "🟢 تمایل صعودی"
-    : d.change < -0.15
-    ? "🔴 تمایل نزولی"
-    : "🟡 خنثی";
-
-  const strength = Math.min(
-    90, Math.max(10, Math.round(50 + d.change * 2))
-  );
-
-  return `<b>🤖 TITAN | ${code}</b>
-
-💰 قیمت: <b>$${fmt(d.price)}</b>
-📊 تغییر ۲۴ ساعت: <b>${d.change.toFixed(2)}%</b>
-⬆️ بالاترین: $${fmt(d.high)}
-⬇️ پایین‌ترین: $${fmt(d.low)}
-
-${direction}
-شاخص جهت‌گیری ساده: ${strength}/100
-
-📡 منبع: ${d.source}
-
-<i>نسخه آزمایشی؛ این تحلیل پیش‌بینی قطعی، احتمال آماری یا سیگنال خرید و فروش نیست.</i>`;
-}
-
-async function sendReport(env, chat_id, code) {
-  try {
-    await telegram(env, "sendMessage", {
-      chat_id,
-      text: await report(code),
-      parse_mode: "HTML",
-      reply_markup: keyboard()
-    });
-  } catch (e) {
-    await telegram(env, "sendMessage", {
-      chat_id,
-      text: "دریافت اطلاعات بازار موقتاً ممکن نیست. کمی بعد دوباره امتحان کن.",
-      reply_markup: keyboard()
-    });
-  }
-}
-
-async function handleUpdate(update, env) {
-  if (update.callback_query) {
-    const q = update.callback_query;
-
-    await telegram(env, "answerCallbackQuery", {
-      callback_query_id: q.id
+    const res = await fetch(url, {
+      headers: {
+        Accept: "application/json"
+      },
+      cache: "no-store"
     });
 
-    const chat_id = q.message?.chat?.id;
-    if (!chat_id) return;
-
-    if (q.data.startsWith("coin:")) {
-      const code = q.data.slice(5);
-      if (COINS[code]) await sendReport(env, chat_id, code);
+    if (!res.ok) {
+      return {
+        error: `HTTP ${res.status}`
+      };
     }
 
-    if (q.data === "all") {
-      try {
-        const reports = await Promise.all(
-          ["BTC", "ETH", "SOL"].map(report)
-        );
+    const json = await res.json();
+    const data = json[id];
 
-        await telegram(env, "sendMessage", {
-          chat_id,
-          text: reports.join("\n\n──────────\n\n"),
-          parse_mode: "HTML",
-          reply_markup: keyboard()
-        });
-      } catch {
-        await telegram(env, "sendMessage", {
-          chat_id,
-          text: "دریافت اطلاعات بازار موقتاً ممکن نیست.",
-          reply_markup: keyboard()
-        });
-      }
+    if (!data || !Number.isFinite(data.usd)) {
+      return {
+        error: "INVALID DATA"
+      };
     }
 
-    return;
-  }
+    const age =
+      Date.now() / 1000 -
+      data.last_updated_at;
 
-  const msg = update.message;
-  if (!msg?.chat?.id) return;
+    if (!Number.isFinite(age) || age > 300 || age < -60) {
+      return {
+        error: "STALE DATA"
+      };
+    }
 
-  const chat_id = msg.chat.id;
-  const input = (msg.text || "").trim().toLowerCase();
+    return {
+      price: data.usd,
+      change: data.usd_24h_change
+    };
 
-  if (
-    input === "/start" ||
-    input === "/help" ||
-    input === "شروع"
-  ) {
-    await telegram(env, "sendMessage", {
-      chat_id,
-      text: "سلام! 🤖 من TITAN هستم.\n\nنسخه آزمایشی ربات تحلیل بازار.\n\nیک ارز را انتخاب کن:",
-      reply_markup: keyboard()
-    });
-  } else if (["/btc", "/eth", "/sol"].includes(input)) {
-    await sendReport(env, chat_id, input.slice(1).toUpperCase());
-  } else {
-    await telegram(env, "sendMessage", {
-      chat_id,
-      text: "برای شروع /start را بفرست.",
-      reply_markup: keyboard()
-    });
+  } catch (e) {
+    return {
+      error: "NETWORK ERROR"
+    };
   }
 }
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
 
-    if (request.method === "GET" && url.pathname === "/") {
-      return new Response(
-        "TITAN AI Predictor is running. Telegram webhook: /webhook"
-      );
+    if (request.method !== "POST") {
+      return new Response("TITAN V3.1 ONLINE");
     }
 
     if (
-      request.method === "POST" &&
-      url.pathname === "/webhook"
+      !env.WEBHOOK_SECRET ||
+      request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token"
+      ) !== env.WEBHOOK_SECRET
     ) {
-      if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) {
-        return new Response("Secrets not configured", {
-          status: 503
-        });
-      }
-
-      if (
-        request.headers.get(
-          "X-Telegram-Bot-Api-Secret-Token"
-        ) !== env.WEBHOOK_SECRET
-      ) {
-        return new Response("Unauthorized", {
-          status: 401
-        });
-      }
-
-      let update;
-
-      try {
-        update = await request.json();
-      } catch {
-        return new Response("Bad request", {
-          status: 400
-        });
-      }
-
-      await handleUpdate(update, env);
-      return new Response("ok");
+      return new Response("Forbidden", {
+        status: 403
+      });
     }
 
-    return new Response("Not found", {
-      status: 404
-    });
+    try {
+      const update = await request.json();
+      const message = update.message;
+
+      if (!message?.text) {
+        return new Response("OK");
+      }
+
+      const chatId = message.chat.id;
+      const command = message.text
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)[0]
+        .split("@")[0];
+
+      if (command === "/start") {
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `🚀 TITAN V3.1 فعال شد!
+
+📊 ربات بازار ارز دیجیتال
+
+دستورات:
+/btc — بیت کوین
+/eth — اتریوم
+/sol — سولانا
+/test — تست اتصال
+
+وضعیت: ONLINE 🟢`
+        );
+      }
+
+      if (command === "/test") {
+        const market = await getMarket("btc");
+
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `🔧 TITAN V3.1
+
+اتصال تلگرام: موفق 🟢
+اتصال CoinGecko: ${
+            market.error
+              ? "ناموفق 🔴"
+              : "موفق 🟢"
+          }
+
+${
+  market.error
+    ? "خطا: " + market.error
+    : "قیمت BTC: $" + market.price
+}`
+        );
+      }
+
+      const commands = {
+        "/btc": "btc",
+        "/eth": "eth",
+        "/sol": "sol"
+      };
+
+      if (commands[command]) {
+        const coin = commands[command];
+        const market = await getMarket(coin);
+
+        if (market.error) {
+          await sendMessage(
+            env.BOT_TOKEN,
+            chatId,
+            `⚠️ اطلاعات بازار در دسترس نیست.
+
+خطا: ${market.error}
+منبع: CoinGecko
+نسخه: V3.1`
+          );
+
+          return new Response("OK");
+        }
+
+        const change = market.change;
+
+        const trend =
+          Number.isFinite(change)
+            ? change > 0
+              ? "صعودی 🟢"
+              : change < 0
+              ? "نزولی 🔴"
+              : "خنثی ⚪"
+            : "نامشخص";
+
+        await sendMessage(
+          env.BOT_TOKEN,
+          chatId,
+          `📊 TITAN MARKET
+
+ارز: ${coin.toUpperCase()}
+
+💰 قیمت:
+$${market.price.toLocaleString("en-US")}
+
+📈 تغییرات ۲۴ ساعت:
+${
+  Number.isFinite(change)
+    ? change.toFixed(2) + "%"
+    : "نامشخص"
+}
+
+🔥 روند ۲۴ ساعت:
+${trend}
+
+🌐 منبع: CoinGecko
+
+⚠️ تحلیل صرفاً اطلاعاتی است و پیش‌بینی قطعی یا سیگنال خرید و فروش نیست.
+
+🤖 TITAN V3.1`
+        );
+      }
+
+      return new Response("OK");
+
+    } catch (e) {
+      return new Response("OK");
+    }
   }
 };
